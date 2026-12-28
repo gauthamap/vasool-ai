@@ -1,0 +1,20 @@
+
+{
+  "name": "vasool-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-powered multilingual invoice payment collection assistant",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "^16.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}

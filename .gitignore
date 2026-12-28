@@ -1,0 +1,26 @@
+# Installed dependencies
+node_modules/
+
+# Next.js generated files
+.next/
+out/
+
+# Production build
+build/
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+
+# Debug logs
+*.log
+
+# macOS system files
+.DS_Store
+
+# Vercel local configuration
+.vercel/
+
+# Test coverage
+coverage/

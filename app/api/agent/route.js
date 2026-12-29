@@ -28,6 +28,33 @@ async function sarvam(path, key, body, multipart=false) {
   if(!res.ok){console.error("Sarvam request failed",path,res.status);throw new Error("Sarvam "+(path.includes("speech-to-text")?"speech recognition":path.includes("text-to-speech")?"voice synthesis":"conversation")+" returned HTTP "+res.status+". Check the provider key, credits and model access.");}
   return res.json();
 }
+function streamReply(req,key,reply,lang,action,transcript){
+  const encoder=new TextEncoder();
+  const abort=new AbortController();
+  const timer=setTimeout(()=>abort.abort(),25000);
+  req.signal.addEventListener("abort",()=>abort.abort(),{once:true});
+  let sent=false;
+  const stream=new ReadableStream({
+    async start(controller){
+      const send=obj=>controller.enqueue(encoder.encode(JSON.stringify(obj)+"\n"));
+      try{
+        send({event:"reply",reply,action,transcript,language:lang,sampleRate:16000});
+        const clean=reply.replace(/[!*#_]+/g," ").replace(/₹/g," INR ").replace(/\s+/g," ").trim();
+        const res=await fetch("https://api.sarvam.ai/text-to-speech/stream",{method:"POST",headers:{"api-subscription-key":key,"Content-Type":"application/json"},body:JSON.stringify({text:clean,language_code:voiceBase[lang]+"-IN",model:"bulbul:v3",speaker:"ratan",output_audio_codec:"linear16",speech_sample_rate:16000}),signal:abort.signal});
+        if(!res.ok||!res.body)throw Error("Streaming voice unavailable");
+        const reader=res.body.getReader();
+        while(true){const {done,value}=await reader.read();if(done)break;if(value?.length){sent=true;send({event:"pcm",data:Buffer.from(value).toString("base64")})}}
+        if(!sent)throw Error("Empty stream");
+        send({event:"done"});
+      }catch{
+        if(!sent&&!abort.signal.aborted){try{const audio=await voice(key,reply,lang);if(audio){send({event:"audio",audio});send({event:"done"});return}}catch{}}
+        try{send({event:"voice_error"})}catch{}
+      }finally{clearTimeout(timer);try{controller.close()}catch{}}
+    },
+    cancel(){clearTimeout(timer);abort.abort()}
+  });
+  return new Response(stream,{headers:{"Content-Type":"application/x-ndjson","Cache-Control":"no-store","X-Accel-Buffering":"no"}});
+}
 export async function POST(req) {
   try{
     const token=req.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
@@ -87,6 +114,7 @@ export async function POST(req) {
       if(!needsDate||valid)action={type:x.type,date:needsDate?date:null,summary:String(x.summary||reply).slice(0,200)};
     }
     const lang=Object.hasOwn(voiceModes,result.language)?result.language:language;
+    if(fd.get("stream")==="1")return streamReply(req,key,reply,lang,action,transcript);
     let audio="";
     try{audio=await voice(key,reply,lang)}catch{console.error("TTS unavailable; returning text response.");}
     return Response.json({reply,action,transcript,audio,language:lang});

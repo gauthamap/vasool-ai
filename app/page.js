@@ -65,6 +65,8 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
   const [phase,setPhase]=useState("idle"),[mode,setVoiceMode]=useState("live"),[auto,setAuto]=useState(true),[language,setLanguage]=useState(["en","ta","hi"].includes(customer.preferred_language)?customer.preferred_language:"en");
   const [messages,setMessages]=useState([]),[draft,setDraft]=useState(""),[proposal,setProposal]=useState(null),[error,setError]=useState(""),[audio,setAudio]=useState(""),[localUrl,setLocalUrl]=useState(""),[clock,setClock]=useState(0),[level,setLevel]=useState(0),[recorded,setRecorded]=useState(false);
   const active=useRef(true),phaseRef=useRef("idle"),streamRef=useRef(null),recRef=useRef(null),timerRef=useRef(null),meterRef=useRef(null),ctxRef=useRef(null),abortRef=useRef(null),audioRef=useRef(null),urlRef=useRef(""),autoRef=useRef(false),modeRef=useRef("live"),historyRef=useRef([]),proposalRef=useRef(null),sessionRef=useRef(0),startRef=useRef(null),audioSerial=useRef(0),saving=useRef(false),endRef=useRef(null),langRef=useRef(language);
+  const [realtime,setRealtime]=useState(false),[partial,setPartial]=useState("");
+  const rtRef=useRef(false),socketRef=useRef(null),speakerCtx=useRef(null),playbackRef=useRef(null);
   function phaseTo(p){phaseRef.current=p;setPhase(p)}
   function updateHistory(v){historyRef.current=v;setMessages(v)}
   function updateProposal(v){proposalRef.current=v;setProposal(v)}
@@ -76,7 +78,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
   function halt(){
     sessionRef.current++;autoRef.current=false;abortRef.current?.abort();abortRef.current=null;
     if(recRef.current&&recRef.current.state!=="inactive"){recRef.current.onstop=null;recRef.current.stop()}
-    recRef.current=null;cleanupMic();audioRef.current?.pause();if(typeof window!=="undefined")window.speechSynthesis?.cancel();
+    recRef.current=null;closeRealtime();playbackRef.current?.();playbackRef.current=null;if(speakerCtx.current){speakerCtx.current.close().catch(()=>{});speakerCtx.current=null}rtRef.current=false;audioRef.current?.pause();if(typeof window!=="undefined")window.speechSynthesis?.cancel();
   }
   useEffect(()=>{active.current=true;return()=>{active.current=false;halt();if(urlRef.current)URL.revokeObjectURL(urlRef.current)}},[]);
   useEffect(()=>{if(phase==="idle"||phase==="ended")return;const t=setInterval(()=>setClock(n=>n+1),1000);return()=>clearInterval(t)},[phase]);
@@ -95,7 +97,8 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     window.speechSynthesis.cancel();window.speechSynthesis.speak(utterance);
   }
   async function begin(){
-    halt();autoRef.current=auto&&mode==="live";modeRef.current=mode;langRef.current=language;
+    halt();autoRef.current=auto&&mode==="live";modeRef.current=mode;langRef.current=language;rtRef.current=realtime&&autoRef.current;
+    if(rtRef.current){try{const AC=window.AudioContext||window.webkitAudioContext;speakerCtx.current=new AC();await speakerCtx.current.resume()}catch{rtRef.current=false;setRealtime(false)}}
     setClock(0);setError("");setAudio("");setDraft("");updateProposal(null);setRecorded(false);
     if(urlRef.current){URL.revokeObjectURL(urlRef.current);urlRef.current="";setLocalUrl("")}
     if(mode==="rehearsal"){updateHistory([{role:"assistant",content:greeting[language]}]);localSpeak(greeting[language].replace(/!/g,"."),language);return}
@@ -114,6 +117,118 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     }catch(e){if(active.current&&session===sessionRef.current){updateHistory([{role:"assistant",content:greeting[language].replace(/!/g,".")}]);autoRef.current=false;setAuto(false);phaseTo("ready");setError(e.message||"Greeting unavailable. Continue manually.")}}
     finally{if(session===sessionRef.current)abortRef.current=null}
   }
+
+  function closeRealtime(){
+    const s=socketRef.current;socketRef.current=null;
+    if(s){s.onmessage=null;s.onclose=null;s.onerror=null;try{s.close()}catch{}}
+    cleanupMic();if(active.current){setPartial("");setLevel(0)}
+  }
+  async function startRealtime(){
+    if(phaseRef.current!=="ready")return;
+    const session=sessionRef.current;phaseTo("recording");setError("");setAudio("");setPartial("");
+    let socket;
+    const valid=()=>active.current&&session===sessionRef.current&&socketRef.current===socket;
+    const fallback=()=>{
+      if(!valid())return;
+      closeRealtime();rtRef.current=false;setRealtime(false);phaseTo("ready");
+      setError("Realtime microphone unavailable. Select Speak now to retry with standard hands-free mode.");
+    };
+    try{
+      const {data}=await getSupabase().auth.getSession();
+      if(!active.current||session!==sessionRef.current||phaseRef.current!=="recording")return;
+      socket=new WebSocket(location.origin.replace(/^http/,"ws")+"/api/realtime");socketRef.current=socket;
+      socket.onopen=()=>socket.send(JSON.stringify({event:"auth",token:data.session?.access_token,customerId:customer.id}));
+      socket.onerror=fallback;socket.onclose=fallback;
+      timerRef.current=setTimeout(fallback,42000);
+      socket.onmessage=async e=>{
+        if(!valid())return;
+        let msg;try{msg=JSON.parse(e.data)}catch{return}
+        if(msg.event==="fallback"||msg.event==="error"){fallback();return}
+        if(msg.event==="partial"){setPartial(msg.text||"");return}
+        if(msg.event==="final"){
+          const transcript=String(msg.text||"").trim();
+          if(!transcript){fallback();return}
+          closeRealtime();submit(transcript);return
+        }
+        if(msg.event!=="ready")return;
+        try{
+          const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+          if(!valid()){stream.getTracks().forEach(t=>t.stop());return}
+          streamRef.current=stream;
+          const AC=window.AudioContext||window.webkitAudioContext;
+          const ctx=new AC();ctxRef.current=ctx;await ctx.resume();if(!valid())return;
+          const source=ctx.createMediaStreamSource(stream),processor=ctx.createScriptProcessor(2048,1,1);
+          const mute=ctx.createGain();mute.gain.value=0;
+          let frames=[],carry=0;const ratio=ctx.sampleRate/16000;
+          processor.onaudioprocess=ev=>{
+            if(!valid()||socket.readyState!==WebSocket.OPEN)return;
+            const channel=ev.inputBuffer.getChannelData(0);let sum=0;
+            for(const sample of channel)sum+=sample*sample;
+            setLevel(Math.min(100,Math.round(Math.sqrt(sum/channel.length)*420)));
+            let i=carry;
+            for(;i<channel.length;i+=ratio){const x=Math.max(-1,Math.min(1,channel[Math.floor(i)]));frames.push(x<0?x*32768:x*32767)}
+            carry=i-channel.length;
+            while(frames.length>=1600){
+              const pcm=new Int16Array(frames.splice(0,1600));
+              if(socket.bufferedAmount>64000){fallback();return}
+              socket.send(JSON.stringify({event:"audio_input",audio:btoa(String.fromCharCode(...new Uint8Array(pcm.buffer)))}));
+            }
+          };
+          source.connect(processor);processor.connect(mute);mute.connect(ctx.destination);
+        }catch{fallback()}
+      };
+    }catch{
+      if(active.current&&session===sessionRef.current){closeRealtime();rtRef.current=false;setRealtime(false);phaseTo("ready");setError("Realtime connection unavailable. Try standard hands-free mode.")}
+    }
+  }
+  async function playStream(res,session,text){
+    if(!res.body)throw Error("Streaming response unavailable.");
+    const reader=res.body.getReader(),decoder=new TextDecoder(),serial=++audioSerial.current;
+    const ctx=speakerCtx.current;
+    let pending="",nextTime=0,received=false,cancelled=false,voiceError=false,restAudio="",odd=null,timer=null;
+    const sources=new Set();
+    const valid=()=>!cancelled&&active.current&&session===sessionRef.current;
+    const stop=()=>{cancelled=true;clearTimeout(timer);reader.cancel().catch(()=>{});for(const source of sources){try{source.stop()}catch{}}sources.clear()};
+    playbackRef.current=stop;
+    try{
+      while(valid()){
+        const {done,value}=await reader.read();if(done)break;
+        pending+=decoder.decode(value,{stream:true});
+        const lines=pending.split("\n");pending=lines.pop();
+        for(const line of lines){
+          if(!valid()||!line.trim())continue;
+          const body=JSON.parse(line);
+          if(body.event==="reply"){
+            received=true;
+            if(Object.hasOwn(voiceLanguages,body.language))langRef.current=body.language;
+            updateHistory([...historyRef.current,{role:"user",content:body.transcript||text},{role:"assistant",content:body.reply}]);setDraft("");updateProposal(body.action||null);
+          }else if(body.event==="pcm"){
+            if(!ctx){voiceError=true;continue}
+            const raw=atob(body.data),bytes=new Uint8Array(raw.length+(odd===null?0:1));
+            let off=0;if(odd!==null){bytes[0]=odd;off=1}
+            for(let i=0;i<raw.length;i++)bytes[i+off]=raw.charCodeAt(i);
+            odd=bytes.length%2?bytes[bytes.length-1]:null;
+            const n=Math.floor(bytes.length/2);if(!n)continue;
+            const audioBuffer=ctx.createBuffer(1,n,16000),samples=audioBuffer.getChannelData(0),view=new DataView(bytes.buffer);
+            for(let i=0;i<n;i++)samples[i]=view.getInt16(i*2,true)/32768;
+            const source=ctx.createBufferSource();source.buffer=audioBuffer;source.connect(ctx.destination);sources.add(source);source.onended=()=>sources.delete(source);
+            const at=Math.max(ctx.currentTime+0.05,nextTime);source.start(at);nextTime=at+audioBuffer.duration;
+            if(phaseRef.current!=="speaking")phaseTo("speaking");
+          }else if(body.event==="audio"){restAudio=body.audio||""}
+          else if(body.event==="voice_error"){voiceError=true}
+        }
+      }
+    }catch(e){if(!valid())return;if(!received)throw e;voiceError=true}
+    if(!valid())return;
+    if(!received)throw Error("Empty streaming response.");
+    if(restAudio){playbackRef.current=null;setAudio(restAudio);phaseTo("speaking");return}
+    if(nextTime&&ctx){
+      timer=setTimeout(()=>{if(!valid())return;playbackRef.current=null;if(voiceError){autoRef.current=false;setAuto(false);setError("Voice stream interrupted. Continue manually or use standard mode.")}afterSpeech(serial)},Math.max(0,(nextTime-ctx.currentTime)*1000)+80);
+    }else{
+      playbackRef.current=null;autoRef.current=false;setAuto(false);phaseTo(proposalRef.current?"review":"ready");setError("Text response received; streaming audio is unavailable. Restart in standard mode.");
+    }
+  }
+
   async function submit(text="",blob=null){
     if(phaseRef.current!=="ready"&&phaseRef.current!=="recording")return;
     if(!blob&&!text.trim())return;
@@ -122,10 +237,11 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     try{
       const {data}=await getSupabase().auth.getSession();
       if(!active.current||session!==sessionRef.current)return;
-      const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-8)));fd.set("language",langRef.current);
+      const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-8)));fd.set("language",langRef.current);if(rtRef.current)fd.set("stream","1");
       if(blob){let wav;try{wav=await speechWav(blob)}catch(e){throw Error(e.message||"Audio conversion failed. Try recording again or use the typed reply.")}if(!active.current||session!==sessionRef.current)return;fd.set("audio",wav,"speech.wav")}
       const controller=new AbortController();abortRef.current=controller;
       const res=await fetch("/api/agent",{method:"POST",headers:{Authorization:"Bearer "+(data.session?.access_token||"")},body:fd,signal:controller.signal});
+      if(res.ok&&res.headers.get("content-type")?.includes("application/x-ndjson")){await playStream(res,session,text);return}
       const body=await res.json();if(!res.ok)throw Error(body.error||"Agent unavailable");
       if(!active.current||session!==sessionRef.current)return;
       if(Object.hasOwn(voiceLanguages,body.language))langRef.current=body.language;
@@ -156,8 +272,8 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
       }catch{}
     }catch(e){cleanupMic();recRef.current=null;if(active.current&&session===sessionRef.current){phaseTo("ready");autoRef.current=false;setAuto(false);setError("Microphone unavailable or permission denied. Use the typed reply or grant mic access and try again.")}}
   }
-  startRef.current=startRecording;
-  function stopMic(){if(recRef.current?.state==="recording")recRef.current.stop();else{sessionRef.current++;cleanupMic();phaseTo("ready")}}
+  startRef.current=()=>rtRef.current?startRealtime():startRecording();
+  function stopMic(){if(rtRef.current){sessionRef.current++;closeRealtime();rtRef.current=false;setRealtime(false);phaseTo("ready");setError("Realtime microphone stopped. Speak again in standard mode.");return}if(recRef.current?.state==="recording")recRef.current.stop();else{sessionRef.current++;cleanupMic();phaseTo("ready")}}
   function pauseForText(){halt();setAuto(false);setLevel(0);phaseTo("ready");setError("")}
   function end(){halt();phaseTo("ended");setLevel(0)}
   endRef.current=end;
@@ -188,6 +304,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
         <label>Mode<select style={inputStyle} value={mode} disabled={locked} onChange={e=>{setVoiceMode(e.target.value);setAuto(e.target.value==="live")}}><option value="live">Live Sarvam AI</option><option value="rehearsal">Scripted rehearsal — no API</option></select></label>
         <label>Opening language<select style={inputStyle} value={language} disabled={locked} onChange={e=>setLanguage(e.target.value)}>{Object.entries(voiceLanguages).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
         <label style={{display:"flex",gap:8,alignItems:"start",fontSize:13}}><input type="checkbox" checked={auto} disabled={locked||mode==="rehearsal"} onChange={e=>setAuto(e.target.checked)}/>Hands-free conversation (automatically listen and respond)</label>
+        <label style={{display:"flex",gap:8,alignItems:"start",fontSize:13}}><input type="checkbox" checked={realtime} disabled={locked||mode==="rehearsal"||!auto} onChange={e=>setRealtime(e.target.checked)}/>Realtime streaming (experimental)</label>
         <div style={{padding:16,borderRadius:12,background:"#f1f6f3",display:"flex",flexDirection:"column",gap:10}}>
           <div style={{fontSize:13,color:"#547269"}}>{mode==="live"?"Live Sarvam voice throughout. Hands-free mode listens automatically after playback and submits when you pause. English, Tamil, Hindi, Hinglish and Tanglish.":"English scripted sample outcomes and a local microphone sound check. Not a Sarvam response."}</div>
           {locked&&<div style={{textAlign:"center",padding:"14px 4px 7px"}}>
@@ -198,10 +315,10 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
             <p style={{fontSize:12,color:"#547269",margin:"7px 0 0"}}>{phase==="recording"?"Speak naturally, then pause.":phase==="speaking"?"Listen to the agent.":phase==="processing"?"Preparing the next response.":phase==="connecting"?"Generating your opening greeting.":phase==="review"?"Review and confirm the suggested action.":"Use your microphone or type a response."}</p>
           </div>}
           {(phase==="idle"||phase==="ended")&&<button className="primary-button" onClick={begin}>{phase==="ended"?"Start new conversation":"Start conversation"}</button>}
-          {phase==="ready"&&<button className="primary-button" onClick={startRecording}>{mode==="rehearsal"?"Test microphone":"Speak now"}</button>}
-          {phase==="recording"&&<><div role="meter" aria-label="Microphone sound level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level} style={{height:8,background:"#dce7e1",borderRadius:9}}><div style={{height:8,width:level+"%",borderRadius:9,background:"#369b7d",transition:"width .1s"}}/></div><button className="primary-button" onClick={stopMic} style={{background:"#b42318"}}>{mode==="rehearsal"?"Stop recording":auto?"Stop & send now":"Stop recording & send"}</button><small>{auto?"Automatically sends after a short pause.":"Stop when finished."} Up to 20 seconds per reply.</small>{mode==="live"&&<button onClick={pauseForText} style={{background:"white",border:"1px solid #c7d8d0",padding:8,borderRadius:8}}>Pause microphone / type instead</button>}</>}
+          {phase==="ready"&&<button className="primary-button" onClick={()=>startRef.current?.()}>{mode==="rehearsal"?"Test microphone":"Speak now"}</button>}
+          {phase==="recording"&&<><div role="meter" aria-label="Microphone sound level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level} style={{height:8,background:"#dce7e1",borderRadius:9}}><div style={{height:8,width:level+"%",borderRadius:9,background:"#369b7d",transition:"width .1s"}}/></div><button className="primary-button" onClick={stopMic} style={{background:"#b42318"}}>{rtRef.current?"Switch to standard microphone":mode==="rehearsal"?"Stop recording":auto?"Stop & send now":"Stop recording & send"}</button><small>{rtRef.current?"Live transcription — pause naturally to send.":auto?"Automatically sends after a short pause. Up to 20 seconds per reply.":"Stop when finished. Up to 20 seconds per reply."}</small>{mode==="live"&&<button onClick={pauseForText} style={{background:"white",border:"1px solid #c7d8d0",padding:8,borderRadius:8}}>Pause microphone / type instead</button>}</>}
           {phase==="processing"&&<p role="status">Processing your reply…</p>}
-          {phase==="speaking"&&<button onClick={()=>{audioRef.current?.pause();window.speechSynthesis?.cancel();afterSpeech(audioSerial.current)}}>Skip playback</button>}
+          {phase==="speaking"&&<button onClick={()=>{playbackRef.current?.();playbackRef.current=null;audioRef.current?.pause();window.speechSynthesis?.cancel();afterSpeech(audioSerial.current)}}>Skip playback</button>}
           {locked&&<button disabled={busy} onClick={end} style={{border:"1px solid #d8b4b0",background:"white",padding:10,color:"#b42318",borderRadius:8}}>End conversation</button>}
         </div>
         {localUrl&&<div><strong>Local microphone recording</strong><audio controls src={localUrl} style={{width:"100%"}}/><small>Audio stays in this browser; it was not transcribed or uploaded.</small></div>}
@@ -210,6 +327,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
       <div style={{minWidth:0,display:"flex",flexDirection:"column",gap:12}}>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}><h3 style={{fontSize:15,margin:0}}>Conversation transcript</h3><span style={{fontSize:12,background:mode==="rehearsal"?"#fff1d9":"#e6f4ee",padding:"5px 8px",borderRadius:8,color:"#315d4b"}}>{mode==="rehearsal"?"Scripted rehearsal":"Sarvam mode"}</span></div>
         <div aria-live="polite" style={{minHeight:180,maxHeight:340,overflowY:"auto",background:"#f7f9f8",border:"1px solid #e4eae7",borderRadius:12,padding:12,display:"flex",flexDirection:"column",gap:10}}>
+          {partial&&<div style={{color:"#547269",fontSize:13,fontStyle:"italic"}}>Listening: {partial}</div>}
           {!messages.length&&<p style={{color:"#71837b",margin:8}}>Start a conversation to hear the opening greeting.</p>}
           {messages.map((m,i)=><div key={i} style={{alignSelf:m.role==="user"?"flex-end":"flex-start",background:m.role==="user"?"#14594c":"#fff",color:m.role==="user"?"white":"#203d34",padding:"10px 13px",borderRadius:12,maxWidth:"95%",border:m.role==="assistant"?"1px solid #dfebe4":"none"}}><strong style={{fontSize:11,opacity:.8}}>{m.role==="assistant"?"Vasool AI":"Customer"}</strong><p style={{margin:"4px 0 0",lineHeight:1.55,whiteSpace:"pre-wrap"}}>{m.content}</p></div>)}
         </div>

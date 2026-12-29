@@ -2,6 +2,7 @@
 "use client";
 
 import { useState } from "react";
+import { AuthGate, SignOutButton } from "./auth-gate";
 
 const customers = [
   {
@@ -64,25 +65,30 @@ const formatMoney = (amount) =>
     maximumFractionDigits: 0,
   }).format(amount);
 
-export default function Dashboard() {
+function Dashboard() {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
 
   const outstanding = customers.reduce(
     (total, customer) => total + customer.outstanding, 0
   );
+
   const overdue = customers.reduce(
     (total, customer) => total + customer.overdue, 0
   );
+
   const committed = customers.reduce(
     (total, customer) => total + customer.committed, 0
   );
+
   const attention = customers.filter(
     (customer) => customer.status === "Disputed"
   );
+
   const eligible = customers.filter(
     (customer) => customer.eligible > 0
   );
+
   const visibleCustomers = customers.filter(
     (customer) =>
       customer.name.toLowerCase().includes(search.toLowerCase()) &&
@@ -90,14 +96,30 @@ export default function Dashboard() {
   );
 
   const metrics = [
-    { label: "Total outstanding", value: formatMoney(outstanding),
-      detail: "Across all customers", tone: "neutral" },
-    { label: "Overdue balance", value: formatMoney(overdue),
-      detail: "Past invoice due date", tone: "warning" },
-    { label: "Payment commitments", value: formatMoney(committed),
-      detail: "Expected payments", tone: "success" },
-    { label: "Needs attention", value: attention.length,
-      detail: "Requires human intervention", tone: "danger" },
+    {
+      label: "Total outstanding",
+      value: formatMoney(outstanding),
+      detail: "Across all customers",
+      tone: "neutral",
+    },
+    {
+      label: "Overdue balance",
+      value: formatMoney(overdue),
+      detail: "Past invoice due date",
+      tone: "warning",
+    },
+    {
+      label: "Payment commitments",
+      value: formatMoney(committed),
+      detail: "Expected payments",
+      tone: "success",
+    },
+    {
+      label: "Needs attention",
+      value: attention.length,
+      detail: "Requires human intervention",
+      tone: "danger",
+    },
   ];
 
   return (
@@ -113,10 +135,18 @@ export default function Dashboard() {
         </div>
 
         <nav className="navigation" aria-label="Main navigation">
-          <a className="nav-item active" href="#overview">Overview</a>
-          <a className="nav-item" href="#collections">Customers and invoices</a>
-          <a className="nav-item" href="#agent">AI collections</a>
-          <a className="nav-item" href="#attention">Needs attention</a>
+          <a className="nav-item active" href="#overview">
+            Overview
+          </a>
+          <a className="nav-item" href="#collections">
+            Customers and invoices
+          </a>
+          <a className="nav-item" href="#agent">
+            AI collections
+          </a>
+          <a className="nav-item" href="#attention">
+            Needs attention
+          </a>
         </nav>
 
         <div className="sidebar-footer">
@@ -131,7 +161,17 @@ export default function Dashboard() {
       <main className="main-content" id="overview">
         <header className="topbar">
           <span>Workspace / Collections</span>
-          <span className="demo-label">Demo data</span>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+            }}
+          >
+            <span className="demo-label">Demo data</span>
+            <SignOutButton />
+          </div>
         </header>
 
         <div className="page-content">
@@ -140,6 +180,7 @@ export default function Dashboard() {
               <h1>Collections overview</h1>
               <p>28 December 2026</p>
             </div>
+
             <a className="primary-button" href="#collections">
               View collections
             </a>
@@ -147,10 +188,14 @@ export default function Dashboard() {
 
           <section className="metrics-grid" aria-label="Collection metrics">
             {metrics.map((metric) => (
-              <article className={"metric-card " + metric.tone}
-                key={metric.label}>
+              <article
+                className={"metric-card " + metric.tone}
+                key={metric.label}
+              >
                 <span>{metric.label}</span>
-                <strong className="metric-value">{metric.value}</strong>
+                <strong className="metric-value">
+                  {metric.value}
+                </strong>
                 <small>{metric.detail}</small>
               </article>
             ))}
@@ -162,15 +207,21 @@ export default function Dashboard() {
                 <h2>Outstanding by aging</h2>
                 <p>Invoice balance by days overdue</p>
               </div>
+
               <div className="aging-chart">
                 {aging.map((bucket) => (
                   <div className="aging-row" key={bucket.label}>
                     <span>{bucket.label}</span>
+
                     <div className="bar-track">
-                      <div className="bar-fill" style={{
-                        width: (bucket.amount / 105000 * 100) + "%"
-                      }} />
+                      <div
+                        className="bar-fill"
+                        style={{
+                          width: (bucket.amount / 105000 * 100) + "%",
+                        }}
+                      />
                     </div>
+
                     <strong>{formatMoney(bucket.amount)}</strong>
                   </div>
                 ))}
@@ -182,13 +233,21 @@ export default function Dashboard() {
                 <h2>AI collection queue</h2>
                 <p>Customers eligible for a follow-up</p>
               </div>
-              <div className="agent-number">{eligible.length}</div>
+
+              <div className="agent-number">
+                {eligible.length}
+              </div>
+
               <p>Customers ready for an AI call</p>
+
               <strong>
-                {formatMoney(eligible.reduce(
-                  (total, customer) => total + customer.eligible, 0
-                ))} eligible for collection
+                {formatMoney(
+                  eligible.reduce(
+                    (total, customer) => total + customer.eligible, 0
+                  )
+                )} eligible for collection
               </strong>
+
               <div className="agent-status">
                 Voice integration pending
               </div>
@@ -209,10 +268,13 @@ export default function Dashboard() {
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
-              <select className="status-filter"
+
+              <select
+                className="status-filter"
                 aria-label="Filter collection status"
                 value={filter}
-                onChange={(event) => setFilter(event.target.value)}>
+                onChange={(event) => setFilter(event.target.value)}
+              >
                 <option>All</option>
                 <option>Ready for call</option>
                 <option>Committed</option>
@@ -232,32 +294,45 @@ export default function Dashboard() {
                     <th>Next action</th>
                   </tr>
                 </thead>
+
                 <tbody>
                   {visibleCustomers.map((customer) => (
                     <tr key={customer.name}>
                       <td>
                         <div className="customer-name">
-                          <span className="avatar">{customer.initials}</span>
+                          <span className="avatar">
+                            {customer.initials}
+                          </span>
                           <strong>{customer.name}</strong>
                         </div>
                       </td>
+
                       <td>{customer.invoices}</td>
                       <td>{formatMoney(customer.outstanding)}</td>
                       <td>{formatMoney(customer.eligible)}</td>
+
                       <td>
-                        <span className={
-                          "status " + customer.status.toLowerCase()
-                            .replaceAll(" ", "-")
-                        }>
+                        <span
+                          className={
+                            "status " +
+                            customer.status
+                              .toLowerCase()
+                              .replaceAll(" ", "-")
+                          }
+                        >
                           {customer.status}
                         </span>
                       </td>
+
                       <td>{customer.nextAction}</td>
                     </tr>
                   ))}
+
                   {visibleCustomers.length === 0 && (
                     <tr>
-                      <td colSpan={6}>No matching customers found.</td>
+                      <td colSpan={6}>
+                        No matching customers found.
+                      </td>
                     </tr>
                   )}
                 </tbody>
@@ -270,18 +345,30 @@ export default function Dashboard() {
               <h2>Needs attention</h2>
               <p>Exceptions requiring your accounts team.</p>
             </div>
+
             {attention.map((customer) => (
               <div className="attention-item" key={customer.name}>
                 <div>
                   <strong>{customer.name}</strong>
                   <p>Invoice amount disputed by customer</p>
                 </div>
-                <strong>{formatMoney(customer.outstanding)}</strong>
+
+                <strong>
+                  {formatMoney(customer.outstanding)}
+                </strong>
               </div>
             ))}
           </section>
         </div>
       </main>
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <AuthGate>
+      <Dashboard />
+    </AuthGate>
   );
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { AuthGate, SignOutButton } from "./auth-gate";
 import { getSupabase } from "../lib/supabase";
 
@@ -36,13 +36,154 @@ function validate(r){
   if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<0||b>a||a>=1e12||!/^\d+(\.\d{1,2})?$/.test(String(r.invoice_amount))||!/^\d+(\.\d{1,2})?$/.test(String(r.outstanding_amount)))throw Error("Amounts must be valid positive invoice values and outstanding cannot exceed invoice.");
   if(r.preferred_language&&!["en","ta","hi","unknown"].includes(r.preferred_language))throw Error("Language must be en, ta, hi or unknown.");
 }
+
+const greeting = {en:"Hello, I am Vasool AI, a virtual collection assistant. Am I speaking with the authorized accounts contact?",ta:"வணக்கம்! நான் வசூல் AI, உங்கள் மெய்நிகர் வசூல் உதவியாளர். கணக்குகளைக் கவனிக்கும் அங்கீகரிக்கப்பட்ட நபரிடம் பேசுகிறேனா?",hi:"नमस्ते! मैं वसूल एआई, आपका वर्चुअल भुगतान सहायक हूँ। क्या मैं अधिकृत लेखा संपर्क से बात कर रहा हूँ?"};
+const actionNames={commitment:"Payment commitment",reminder:"Callback reminder",escalation:"Human review",payment_link:"Demo payment link",opt_out:"Do not contact",no_answer:"No answer"};
+const futureDate = (days) => new Date(Date.parse(today())+days*86400000).toISOString().slice(0,10);
+function VoiceSession({customer,onSave,onClose,canSave,busy}){
+  const [phase,setPhase]=useState("idle"),[mode,setVoiceMode]=useState("live"),[auto,setAuto]=useState(false),[language,setLanguage]=useState(["en","ta","hi"].includes(customer.preferred_language)?customer.preferred_language:"en");
+  const [messages,setMessages]=useState([]),[draft,setDraft]=useState(""),[proposal,setProposal]=useState(null),[error,setError]=useState(""),[audio,setAudio]=useState(""),[localUrl,setLocalUrl]=useState(""),[clock,setClock]=useState(0),[level,setLevel]=useState(0),[recorded,setRecorded]=useState(false);
+  const active=useRef(true),phaseRef=useRef("idle"),streamRef=useRef(null),recRef=useRef(null),timerRef=useRef(null),meterRef=useRef(null),ctxRef=useRef(null),abortRef=useRef(null),audioRef=useRef(null),urlRef=useRef(""),autoRef=useRef(false),modeRef=useRef("live"),historyRef=useRef([]),proposalRef=useRef(null),sessionRef=useRef(0),startRef=useRef(null),audioSerial=useRef(0),saving=useRef(false),endRef=useRef(null),langRef=useRef(language);
+  function phaseTo(p){phaseRef.current=p;setPhase(p)}
+  function updateHistory(v){historyRef.current=v;setMessages(v)}
+  function updateProposal(v){proposalRef.current=v;setProposal(v)}
+  function cleanupMic(){
+    clearTimeout(timerRef.current);clearInterval(meterRef.current);timerRef.current=null;meterRef.current=null;
+    streamRef.current?.getTracks().forEach(t=>t.stop());streamRef.current=null;
+    if(ctxRef.current){ctxRef.current.close().catch(()=>{});ctxRef.current=null}
+  }
+  function halt(){
+    sessionRef.current++;autoRef.current=false;abortRef.current?.abort();abortRef.current=null;
+    if(recRef.current&&recRef.current.state!=="inactive"){recRef.current.onstop=null;recRef.current.stop()}
+    recRef.current=null;cleanupMic();audioRef.current?.pause();if(typeof window!=="undefined")window.speechSynthesis?.cancel();
+  }
+  useEffect(()=>{active.current=true;return()=>{active.current=false;halt();if(urlRef.current)URL.revokeObjectURL(urlRef.current)}},[]);
+  useEffect(()=>{if(phase==="idle"||phase==="ended")return;const t=setInterval(()=>setClock(n=>n+1),1000);return()=>clearInterval(t)},[phase]);
+  function afterSpeech(serial){
+    if(!active.current||serial!==audioSerial.current||phaseRef.current!=="speaking")return;
+    if(proposalRef.current){phaseTo("review");return}
+    phaseTo("ready");if(autoRef.current&&modeRef.current==="live")startRef.current?.();
+  }
+  function localSpeak(text,lang){
+    if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){phaseTo("ready");return}
+    const serial=++audioSerial.current;
+    phaseTo("speaking");const utterance=new SpeechSynthesisUtterance(text);
+    utterance.lang=lang+"-IN";utterance.rate=0.94;
+    utterance.onend=()=>afterSpeech(serial);
+    utterance.onerror=()=>{if(active.current&&phaseRef.current==="speaking"&&serial===audioSerial.current){phaseTo("ready");setError("Opening greeting audio unavailable. You can read the greeting and continue.")}};
+    window.speechSynthesis.cancel();window.speechSynthesis.speak(utterance);
+  }
+  function begin(){
+    halt();autoRef.current=auto&&mode==="live";modeRef.current=mode;langRef.current=language;
+    setClock(0);setError("");setAudio("");setDraft("");updateProposal(null);setRecorded(false);
+    if(urlRef.current){URL.revokeObjectURL(urlRef.current);urlRef.current="";setLocalUrl("")}
+    updateHistory([{role:"assistant",content:greeting[language]}]);phaseTo("ready");localSpeak(greeting[language],language);
+  }
+  async function submit(text="",blob=null){
+    if(phaseRef.current!=="ready"&&phaseRef.current!=="recording")return;
+    if(!blob&&!text.trim())return;
+    if(modeRef.current==="rehearsal")return;
+    const session=sessionRef.current;phaseTo("processing");setError("");setAudio("");updateProposal(null);
+    try{
+      const {data}=await getSupabase().auth.getSession();
+      const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-8)));fd.set("language",langRef.current);
+      if(blob){const ext=blob.type.includes("mp4")?"mp4":blob.type.includes("ogg")?"ogg":"webm";fd.set("audio",blob,"speech."+ext)}
+      const controller=new AbortController();abortRef.current=controller;
+      const res=await fetch("/api/agent",{method:"POST",headers:{Authorization:"Bearer "+(data.session?.access_token||"")},body:fd,signal:controller.signal});
+      const body=await res.json();if(!res.ok)throw Error(body.error||"Agent unavailable");
+      if(!active.current||session!==sessionRef.current)return;
+      updateHistory([...historyRef.current,{role:"user",content:body.transcript||text},{role:"assistant",content:body.reply}]);setDraft("");updateProposal(body.action||null);
+      if(body.audio){++audioSerial.current;setAudio(body.audio);phaseTo("speaking")}
+      else {phaseTo(body.action?"review":"ready");setError("Text response received, but Sarvam speech playback is unavailable. Check voice configuration.");}
+    }catch(e){if(active.current&&session===sessionRef.current){setError(e.name==="AbortError"?"Conversation paused.":e.message||"Voice agent unavailable.");phaseTo("ready");autoRef.current=false;setAuto(false)}}
+    finally{if(session===sessionRef.current)abortRef.current=null}
+  }
+  useEffect(()=>{if(phase==="speaking"&&audio&&audioRef.current){const serial=audioSerial.current;audioRef.current.play().catch(()=>{if(active.current&&serial===audioSerial.current){setError("Select Play response to hear the agent.");}})}},[audio,phase]);
+  async function startRecording(){
+    if(phaseRef.current!=="ready")return;
+    const session=sessionRef.current;setError("");setAudio("");phaseTo("recording");setLevel(0);
+    try{
+      if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error("Microphone recording is not supported in this browser.");
+      const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+      if(!active.current||session!==sessionRef.current||phaseRef.current!=="recording"){stream.getTracks().forEach(t=>t.stop());return}
+      streamRef.current=stream;const mime=["audio/webm;codecs=opus","audio/webm","audio/mp4","audio/ogg;codecs=opus"].find(t=>MediaRecorder.isTypeSupported(t));
+      const rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);recRef.current=rec;const chunks=[];
+      rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+      rec.onerror=()=>{cleanupMic();if(active.current&&session===sessionRef.current){setError("Recording failed. Try again or type your reply.");phaseTo("ready")}};
+      rec.onstop=()=>{cleanupMic();recRef.current=null;if(!active.current||session!==sessionRef.current)return;setLevel(0);const blob=new Blob(chunks,{type:rec.mimeType||mime||"audio/webm"});if(!blob.size){setError("No sound recorded; try again.");phaseTo("ready");return}if(modeRef.current==="rehearsal"){if(urlRef.current)URL.revokeObjectURL(urlRef.current);urlRef.current=URL.createObjectURL(blob);setLocalUrl(urlRef.current);phaseTo("ready");return}submit("",blob)};
+      rec.start();timerRef.current=setTimeout(()=>{if(rec.state==="recording")rec.stop()},20000);
+      try{
+        const AC=window.AudioContext||window.webkitAudioContext;
+        if(AC){const ctx=new AC();ctxRef.current=ctx;await ctx.resume();if(!active.current||session!==sessionRef.current||rec.state!=="recording")return;const source=ctx.createMediaStreamSource(stream),analyser=ctx.createAnalyser();analyser.fftSize=1024;source.connect(analyser);const samples=new Uint8Array(analyser.fftSize);let lastVoice=Date.now(),heard=false,started=Date.now();
+          meterRef.current=setInterval(()=>{if(rec.state!=="recording")return;analyser.getByteTimeDomainData(samples);let sum=0;for(const v of samples)sum+=((v-128)/128)**2;const rms=Math.sqrt(sum/samples.length);setLevel(Math.min(100,Math.round(rms*420)));if(rms>0.025){lastVoice=Date.now();heard=true}if(autoRef.current&&heard&&Date.now()-lastVoice>1500&&Date.now()-started>1600)rec.stop()},100)}
+      }catch{}
+    }catch(e){cleanupMic();recRef.current=null;if(active.current&&session===sessionRef.current){phaseTo("ready");autoRef.current=false;setAuto(false);setError("Microphone unavailable or permission denied. Use the typed reply or grant mic access and try again.")}}
+  }
+  startRef.current=startRecording;
+  function stopMic(){if(recRef.current?.state==="recording")recRef.current.stop();else{sessionRef.current++;cleanupMic();phaseTo("ready")}}
+  function end(){halt();phaseTo("ended");setLevel(0)}
+  endRef.current=end;
+  function rehearsal(kind){
+    if(modeRef.current!=="rehearsal"||phaseRef.current!=="ready")return;
+    const due=futureDate(7);
+    const table={
+      commitment:["Yes, I handle accounts. I will pay in seven days.","Thank you for confirming. I'll record your promised payment date.",{type:"commitment",date:due,summary:"Customer promised to pay within seven days."}],
+      reminder:["Yes, but please call me in two days.","Of course. I'll record your preferred callback date.",{type:"reminder",date:futureDate(2),summary:"Requested a follow-up in two days."}],
+      escalation:["I am the accounts contact, but I dispute the invoice.","I understand. I'll refer this to the accounts team for a review.",{type:"escalation",date:null,summary:"Customer disputes the invoice."}],
+      payment_link:["Yes, I handle accounts. Can you share a payment link?","I can suggest a simulated payment link for your review.",{type:"payment_link",date:null,summary:"Requested a demo payment link."}],
+      opt_out:["Please stop calling.","Understood. I'll record your request not to be contacted.",{type:"opt_out",date:null,summary:"Requested no further calls."}]
+    };
+    const item=table[kind];if(!item)return;updateHistory([...historyRef.current,{role:"user",content:item[0]},{role:"assistant",content:item[1]}]);updateProposal(item[2]);phaseTo("review");
+  }
+  async function confirm(){
+    if(!proposalRef.current||saving.current)return;saving.current=true;setError("");
+    try{const result=await onSave(proposalRef.current,historyRef.current,modeRef.current==="rehearsal");if(result){setRecorded(true);updateProposal(null);end()}else setError("Could not record the outcome. Check the workspace message and retry.");}
+    finally{saving.current=false}
+  }
+  const locked=phase!=="idle"&&phase!=="ended",mins=String(Math.floor(clock/60)).padStart(2,"0"),secs=String(clock%60).padStart(2,"0");
+  const labels={idle:"Ready to start",ready:"Your turn",recording:"Listening",processing:"Transcribing and thinking",speaking:"Agent speaking",review:"Review proposed outcome",ended:"Conversation ended"};
+  return <section className="panel" id="voice-session" style={{border:"1px solid #d6e5df",padding:0,overflow:"hidden"}}>
+    <header style={{background:"#173c35",color:"#fff",padding:"20px 24px",display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}><span style={{background:"#367d68",width:44,height:44,borderRadius:14,display:"grid",placeItems:"center",fontWeight:800,fontSize:22}}>V</span><div style={{flex:1}}><h2 style={{fontSize:20,margin:0,color:"white"}}>AI collection conversation</h2><p style={{color:"#cce4da",margin:"5px 0 0",fontSize:13}}>{customer.business_name} · {customer.eligible.length} eligible invoices · {money(customer.balance)}</p></div><div style={{fontSize:13,padding:"8px 11px",background:"#28584a",borderRadius:8}}>{labels[phase]}{locked?" · "+mins+":"+secs:""}</div><button onClick={()=>{halt();onClose()}} disabled={busy} style={{color:"#fff",background:"transparent",border:"1px solid #719a8e",padding:"8px 12px",borderRadius:8}}>Close</button></header>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:20,padding:22}}>
+      <div style={{display:"flex",flexDirection:"column",gap:12,minWidth:0}}>
+        <h3 style={{fontSize:15,margin:0}}>Conversation setup</h3>
+        <label>Mode<select style={inputStyle} value={mode} disabled={locked} onChange={e=>{setVoiceMode(e.target.value);setAuto(false)}}><option value="live">Live Sarvam AI</option><option value="rehearsal">Scripted rehearsal — no API</option></select></label>
+        <label>Opening language<select style={inputStyle} value={language} disabled={locked} onChange={e=>setLanguage(e.target.value)}><option value="en">English</option><option value="ta">Tamil</option><option value="hi">Hindi</option></select></label>
+        <label style={{display:"flex",gap:8,alignItems:"start",fontSize:13}}><input type="checkbox" checked={auto} disabled={locked||mode==="rehearsal"} onChange={e=>setAuto(e.target.checked)}/>Hands-free turns: listen after playback and submit after a pause.</label>
+        <div style={{padding:16,borderRadius:12,background:"#f1f6f3",display:"flex",flexDirection:"column",gap:10}}>
+          <div style={{fontSize:13,color:"#547269"}}>{mode==="live"?"Laptop microphone + speaker. Opening greeting uses the browser voice; subsequent agent replies use Sarvam.":"Scripted sample outcomes and a local microphone sound check. Not a Sarvam response."}</div>
+          {(phase==="idle"||phase==="ended")&&<button className="primary-button" onClick={begin}>{phase==="ended"?"Start new conversation":"Start conversation"}</button>}
+          {phase==="ready"&&<button className="primary-button" onClick={startRecording}>{mode==="rehearsal"?"Test microphone":"Speak now"}</button>}
+          {phase==="recording"&&<><div role="meter" aria-label="Microphone sound level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level} style={{height:8,background:"#dce7e1",borderRadius:9}}><div style={{height:8,width:level+"%",borderRadius:9,background:"#369b7d",transition:"width .1s"}}/></div><button className="primary-button" onClick={stopMic} style={{background:"#b42318"}}>{mode==="rehearsal"?"Stop recording":auto?"Stop & send now":"Stop recording & send"}</button><small>Maximum 20 seconds per reply.</small></>}
+          {phase==="processing"&&<p role="status">Processing your reply…</p>}
+          {phase==="speaking"&&<button onClick={()=>{audioRef.current?.pause();window.speechSynthesis?.cancel();afterSpeech(audioSerial.current)}}>Skip playback</button>}
+          {locked&&<button disabled={busy} onClick={end} style={{border:"1px solid #d8b4b0",background:"white",padding:10,color:"#b42318",borderRadius:8}}>End conversation</button>}
+        </div>
+        {localUrl&&<div><strong>Local microphone recording</strong><audio controls src={localUrl} style={{width:"100%"}}/><small>Audio stays in this browser; it was not transcribed or uploaded.</small></div>}
+        <p style={{fontSize:12,color:"#6b827a",margin:0}}>Test data only. Never enter private account information, OTPs or real customer details.</p>
+      </div>
+      <div style={{minWidth:0,display:"flex",flexDirection:"column",gap:12}}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}><h3 style={{fontSize:15,margin:0}}>Conversation transcript</h3><span style={{fontSize:12,background:mode==="rehearsal"?"#fff1d9":"#e6f4ee",padding:"5px 8px",borderRadius:8,color:"#315d4b"}}>{mode==="rehearsal"?"Scripted rehearsal":"Sarvam mode"}</span></div>
+        <div aria-live="polite" style={{minHeight:180,maxHeight:340,overflowY:"auto",background:"#f7f9f8",border:"1px solid #e4eae7",borderRadius:12,padding:12,display:"flex",flexDirection:"column",gap:10}}>
+          {!messages.length&&<p style={{color:"#71837b",margin:8}}>Start a conversation to hear the opening greeting.</p>}
+          {messages.map((m,i)=><div key={i} style={{alignSelf:m.role==="user"?"flex-end":"flex-start",background:m.role==="user"?"#14594c":"#fff",color:m.role==="user"?"white":"#203d34",padding:"10px 13px",borderRadius:12,maxWidth:"95%",border:m.role==="assistant"?"1px solid #dfebe4":"none"}}><strong style={{fontSize:11,opacity:.8}}>{m.role==="assistant"?"Vasool AI":"Customer"}</strong><p style={{margin:"4px 0 0",lineHeight:1.55,whiteSpace:"pre-wrap"}}>{m.content}</p></div>)}
+        </div>
+        {audio&&<audio ref={audioRef} controls src={"data:audio/wav;base64,"+audio} onEnded={()=>afterSpeech(audioSerial.current)} style={{width:"100%"}}/>}
+        {mode==="live"&&phase==="ready"&&<form onSubmit={e=>{e.preventDefault();submit(draft)}}><label style={{fontSize:13}}>Or type your response<textarea rows={2} style={inputStyle} value={draft} maxLength={1200} onChange={e=>setDraft(e.target.value)} placeholder="Respond as the customer"/></label><button className="primary-button" disabled={!draft.trim()}>Send text response</button></form>}
+        {mode==="rehearsal"&&phase==="ready"&&<div><p style={{fontSize:13,margin:"0 0 8px"}}>Choose a scripted customer response:</p><div style={{display:"flex",flexWrap:"wrap",gap:8}}>{["commitment","reminder","escalation","payment_link","opt_out"].map(t=><button key={t} onClick={()=>rehearsal(t)} style={{border:"1px solid #cadbd4",borderRadius:8,padding:"8px 10px",background:"white"}}>{actionNames[t]}</button>)}</div></div>}
+        {proposal&&<div style={{padding:16,borderRadius:12,border:"1px solid #9bc3b0",background:"#f0f7f3"}}><small style={{color:"#2b6e57"}}>{mode==="rehearsal"?"Scripted proposal":"Suggested by AI"}</small><h3 style={{margin:"6px 0"}}>{actionNames[proposal.type]||proposal.type}</h3><p style={{margin:"5px 0 12px"}}>{proposal.summary}</p>{["commitment","reminder"].includes(proposal.type)&&<label>Confirm follow-up date<input type="date" min={today()} style={inputStyle} value={proposal.date||""} onChange={e=>updateProposal({...proposal,date:e.target.value})}/></label>}<p style={{fontSize:12}}>Confirm to store this outcome. No actual message, call or payment is sent.</p><div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="primary-button" disabled={busy||!canSave||(["commitment","reminder"].includes(proposal.type)&&!proposal.date)} onClick={confirm}>Confirm and record</button><button disabled={busy} onClick={()=>{updateProposal(null);phaseTo("ready");setAudio("")}}>Dismiss</button></div></div>}
+        {recorded&&<div role="status" style={{background:"#e5f5e9",color:"#17663d",padding:12,borderRadius:8}}>Outcome saved. See Activity history and the updated collection queue.</div>}
+        {error&&<div role="alert" style={{color:"#a53022",background:"#fff2f0",borderRadius:8,padding:12,fontSize:13}}>{error}</div>}
+      </div>
+    </div>
+  </section>;
+}
+
 function Dashboard(){
   const [customers,setCustomers]=useState([]),[invoices,setInvoices]=useState([]),[actions,setActions]=useState([]);
   const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
   const [search,setSearch]=useState(""),[filter,setFilter]=useState("All"),[form,setForm]=useState({...blank,preferred_language:"en"}),[mode,setMode]=useState(""),[csv,setCSV]=useState([]);
   const [selected,setSelected]=useState(null),[payment,setPayment]=useState({id:"",amount:""}),[activityAvailable,setActivityAvailable]=useState(false);
-  const [agentText,setAgentText]=useState(""),[messages,setMessages]=useState([]),[audio,setAudio]=useState(""),[proposal,setProposal]=useState(null),[agentBusy,setAgentBusy]=useState(false);
-  const [recording,setRecording]=useState(null);
   async function refresh(){
     setLoading(true);
     try{
@@ -113,37 +254,19 @@ function Dashboard(){
       setPayment({id:"",amount:""});await refresh();setNotice("External payment recorded. No money was transferred.");
     }catch(e){setError(e.message)}finally{setBusy(false)}
   }
-  function openAgent(c){setSelected(c.id);setMessages([]);setAgentText("");setProposal(null);setAudio("");setMode("agent");}
-  async function sendAgent(text=agentText,blob=null){
-    if(!current||agentBusy||(!text.trim()&&!blob))return;
-    setAgentBusy(true);setError("");setProposal(null);setAudio("");
-    try{
-      const {data}=await getSupabase().auth.getSession();
-      const fd=new FormData();fd.set("customerId",current.id);fd.set("text",text);fd.set("history",JSON.stringify(messages.slice(-8)));
-      if(blob)fd.set("audio",blob,"speech.webm");
-      const res=await fetch("/api/agent",{method:"POST",headers:{Authorization:"Bearer "+(data.session?.access_token||"")},body:fd});
-      const body=await res.json();if(!res.ok)throw Error(body.error||"Agent unavailable");
-      setMessages(prev=>[...prev,{role:"user",content:body.transcript||text},{role:"assistant",content:body.reply}]);setAgentText("");setAudio(body.audio||"");setProposal(body.action||null);
-    }catch(e){setError(e.message||"Voice agent unavailable.")}
-    finally{setAgentBusy(false);}
-  }
-  async function startRecording(){
-    try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});const rec=new MediaRecorder(stream);let chunks=[];rec.ondataavailable=e=>chunks.push(e.data);rec.onstop=()=>{stream.getTracks().forEach(t=>t.stop());setRecording(null);sendAgent("",new Blob(chunks,{type:rec.mimeType}));};rec.start();setRecording(rec);setTimeout(()=>{if(rec.state==="recording")rec.stop()},20000);}
-    catch(e){setError("Microphone unavailable. Type a response instead.")}
-  }
-  async function saveAction(){
-    if(!current||!proposal||!activityAvailable)return;
+  function openAgent(c){setSelected(c.id);setMode("agent");setTimeout(()=>document.getElementById("voice-session")?.scrollIntoView({behavior:"smooth",block:"start"}),100);}
+  async function saveAction(proposal,messages,rehearsal=false){
+    if(!current||!proposal||!activityAvailable||!current.eligible.length)return false;
     setBusy(true);setError("");
     try{
       const type=proposal.type;if(!["commitment","reminder","escalation","payment_link","opt_out","no_answer"].includes(type))throw Error("Invalid action.");
       const due=proposal.date||null;
       if(["commitment","reminder"].includes(type)&&(!due||due<date||!/^\d{4}-\d{2}-\d{2}$/.test(due)))throw Error("Confirm a valid future date.");
       const sb=getSupabase();
-      const {error}=await sb.from("collection_actions").insert({customer_id:current.id,action_type:type,due_date:due,summary:String(proposal.summary||"").slice(0,1000),transcript:messages,invoice_ids:current.eligible.map(i=>i.id)});
+      const {error}=await sb.from("collection_actions").insert({customer_id:current.id,action_type:type,due_date:due,summary:(rehearsal?"[Rehearsal] ":"")+String(proposal.summary||"").slice(0,1000),transcript:messages,invoice_ids:current.eligible.map(i=>i.id)});
       if(error)throw error;
-      if(type==="opt_out"){const {error}=await sb.from("customers").update({calling_suppressed:true}).eq("id",current.id);if(error)throw error;}
-      setProposal(null);setNotice(type==="payment_link"?"Demo payment link available in Activity history. No payment or email sent.":"Action recorded.");await refresh();
-    }catch(e){setError(e.message)}finally{setBusy(false)}
+      setNotice(type==="payment_link"?"Demo payment link available in Activity history. No payment or email sent.":"Action recorded.");await refresh();return true;
+    }catch(e){setError(e.message);return false}finally{setBusy(false)}
   }
   function template(){
     const csv=fields.join(",")+"\nC001,Demo Traders,Test Contact,,,ta,DEMO-001,2026-12-15,25000,25000\nC001,Demo Traders,Test Contact,,,ta,DEMO-002,2026-12-22,12000,12000";
@@ -157,15 +280,15 @@ function Dashboard(){
   {loading&&<p>Loading workspace...</p>}
   <section className="metrics-grid">{metrics.map(([label,value,detail,tone])=><article key={label} className={"metric-card "+tone}><span>{label}</span><strong className="metric-value">{value}</strong><small>{detail}</small></article>)}</section>
   <div className="overview-grid"><section className="panel"><div className="panel-heading"><h2>Outstanding by aging</h2><p>Invoice balances by due date</p></div><div className="aging-chart">{buckets.map(b=><div className="aging-row" key={b.label}><span>{b.label}</span><div className="bar-track"><div className="bar-fill" style={{width:(b.amount/Math.max(1,...buckets.map(x=>x.amount))*100)+"%"}}/></div><strong>{money(b.amount)}</strong></div>)}</div></section>
-  <section className="panel agent-panel" id="agent"><div className="panel-heading"><h2>AI collection queue</h2><p>Overdue, consented and unpaused invoices</p></div><div className="agent-number">{queue.length}</div><p>Customers ready for a demo conversation</p><strong>{money(queue.reduce((s,c)=>s+c.balance,0))} eligible</strong><div className="agent-status">Browser voice demo · no outbound calls</div></section></div>
+  <section className="panel agent-panel" id="agent"><div className="panel-heading"><h2>AI collection queue</h2><p>Overdue, consented and unpaused invoices</p></div><div className="agent-number">{queue.length}</div><p>Customers ready for a demo conversation</p><strong>{money(queue.reduce((s,c)=>s+c.balance,0))} eligible</strong><div className="agent-status">Microphone-based conversation · no outbound calls</div></section></div>
   {mode==="manual"&&<section className="panel"><div className="panel-heading"><h2>Add customer invoice</h2><p>Existing customer codes reuse the customer. New codes create a customer.</p></div><form onSubmit={e=>{e.preventDefault();importRows([form],false)}}><div style={gridStyle}>{fields.map(k=><label key={k}>{labels[k]}<input style={inputStyle} type={k==="due_date"?"date":k==="email"?"email":"text"} value={form[k]} onChange={e=>setForm(p=>({...p,[k]:e.target.value}))}/></label>)}</div><div style={{display:"flex",gap:8,marginTop:16}}><button className="primary-button" disabled={busy}>Save invoice</button><button type="button" onClick={()=>setMode("")}>Cancel</button></div></form></section>}
   {mode==="csv"&&<section className="panel"><h2>Import outstanding invoices</h2><p>Use fictional records only. Customer consent defaults to off.</p><button onClick={template}>Download CSV template</button><input type="file" accept=".csv,text/csv" onChange={async e=>{setError("");setCSV([]);try{const f=e.target.files[0];if(f){if(f.size>1000000)throw Error("Maximum 1MB CSV.");setCSV(parseCSV(await f.text()));}}catch(err){setError(err.message)}}}/><p>{csv.length} rows ready to validate and save.</p>{csv.length>0&&<div className="table-wrapper"><table className="collection-table"><thead><tr><th>Customer</th><th>Invoice</th><th>Due</th><th>Outstanding</th></tr></thead><tbody>{csv.slice(0,10).map((r,i)=><tr key={i}><td>{r.business_name}</td><td>{r.invoice_number}</td><td>{r.due_date}</td><td>{r.outstanding_amount}</td></tr>)}</tbody></table></div>}<button className="primary-button" disabled={!csv.length||busy} onClick={()=>importRows(csv)}>Import invoices</button> <button onClick={()=>setMode("")}>Cancel</button></section>}
   <section className="panel" id="collections"><div className="panel-heading"><h2>Collection workspace</h2><p>Invoices grouped by customer. Select a customer to inspect invoices or enable test-call consent.</p></div><div className="table-toolbar"><input className="search-input" placeholder="Search customers..." value={search} onChange={e=>setSearch(e.target.value)}/><select className="status-filter" value={filter} onChange={e=>setFilter(e.target.value)}>{["All","Ready for call","Committed","Reminder set","Needs attention","Not eligible","Not due","Paid","Do not call"].map(s=><option key={s}>{s}</option>)}</select><button onClick={refresh} disabled={loading}>Refresh</button></div>
-  <div className="table-wrapper"><table className="collection-table"><thead><tr><th>Customer</th><th>Invoices</th><th>Outstanding</th><th>Eligible</th><th>Status</th><th>Actions</th></tr></thead><tbody>{shown.map(c=><tr key={c.id}><td><div className="customer-name"><span className="avatar">{c.business_name.slice(0,2).toUpperCase()}</span><strong>{c.business_name}</strong></div></td><td>{c.list.length}</td><td>{money(c.outstanding)}</td><td>{money(c.balance)}</td><td><span className={"status "+c.status.toLowerCase().replaceAll(" ","-")}>{c.status}</span></td><td><button onClick={()=>{setSelected(c.id);setMode("details")}}>Details</button> {c.eligible.length>0&&<button className="primary-button" onClick={()=>openAgent(c)}>AI demo</button>}</td></tr>)}{!shown.length&&<tr><td colSpan={6}>{loading?"Loading...":"No matching customers. Add an invoice or import the demo CSV."}</td></tr>}</tbody></table></div></section>
+  <div className="table-wrapper"><table className="collection-table"><thead><tr><th>Customer</th><th>Invoices</th><th>Outstanding</th><th>Eligible</th><th>Status</th><th>Actions</th></tr></thead><tbody>{shown.map(c=><tr key={c.id}><td><div className="customer-name"><span className="avatar">{c.business_name.slice(0,2).toUpperCase()}</span><strong>{c.business_name}</strong></div></td><td>{c.list.length}</td><td>{money(c.outstanding)}</td><td>{money(c.balance)}</td><td><span className={"status "+c.status.toLowerCase().replaceAll(" ","-")}>{c.status}</span></td><td><button onClick={()=>{setSelected(c.id);setMode("details")}}>Details</button> {c.eligible.length>0&&<button className="primary-button" onClick={()=>openAgent(c)}>Start AI conversation</button>}</td></tr>)}{!shown.length&&<tr><td colSpan={6}>{loading?"Loading...":"No matching customers. Add an invoice or import the demo CSV."}</td></tr>}</tbody></table></div></section>
   {mode==="details"&&current&&<section className="panel"><div className="panel-heading"><h2>{current.business_name}</h2><p>{current.customer_code} · {current.preferred_language} · {current.list.length} invoices</p></div><label><input type="checkbox" checked={current.call_consent} disabled={busy} onChange={()=>toggleConsent(current)}/> Confirm consent for a fictional/authorized test conversation</label><div className="table-wrapper"><table className="collection-table"><thead><tr><th>Invoice</th><th>Due date</th><th>Amount</th><th>Outstanding</th><th>Action</th></tr></thead><tbody>{current.list.map(i=><tr key={i.id}><td>{i.invoice_number}</td><td>{i.due_date}</td><td>{money(i.invoice_amount)}</td><td>{money(i.outstanding_amount)}</td><td>{Number(i.outstanding_amount)>0&&<button onClick={()=>setPayment({id:i.id,amount:""})}>Record payment</button>}</td></tr>)}</tbody></table></div>{payment.id&&<form onSubmit={recordPayment}><label>Amount already paid <input value={payment.amount} onChange={e=>setPayment(p=>({...p,amount:e.target.value}))} style={inputStyle} required/></label><button className="primary-button" disabled={busy}>Confirm external payment</button></form>}<button onClick={()=>setMode("")}>Close</button></section>}
-  {mode==="agent"&&current&&<section className="panel"><div className="panel-heading"><h2>AI voice collection · {current.business_name}</h2><p>Simulated call, real Sarvam conversation once configured. You play the customer. {money(current.balance)} eligible across {current.eligible.length} invoices.</p></div><div style={{padding:12,background:"#eef5f1",borderRadius:8,marginBottom:12}}>Hello, I am Vasool AI, a virtual collection assistant. Am I speaking with the authorized accounts contact?</div>{messages.map((m,i)=><div key={i} style={{padding:12,marginBottom:8,borderRadius:8,background:m.role==="assistant"?"#eef5f1":"#f5f5f5"}}><strong>{m.role==="assistant"?"Vasool AI":"Customer"}</strong><p>{m.content}</p></div>)}{audio&&<audio controls autoPlay src={"data:audio/wav;base64,"+audio}/>}<textarea style={inputStyle} rows={3} value={agentText} placeholder="Respond as the authorized test customer..." onChange={e=>setAgentText(e.target.value)}/><div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button className="primary-button" disabled={agentBusy||recording||!agentText.trim()} onClick={()=>sendAgent()}>{agentBusy?"Thinking...":"Send response"}</button><button disabled={agentBusy} onClick={()=>recording?recording.stop():startRecording()}>{recording?"Stop recording":"Record voice"}</button><button onClick={()=>setMode("")} disabled={!!recording||agentBusy}>End demo</button></div>{proposal&&<div style={{border:"1px solid #b7d5c7",padding:14,marginTop:14,borderRadius:8}}><strong>Proposed action: {proposal.type.replaceAll("_"," ")}</strong><p>{proposal.summary}</p>{proposal.date&&<p>Date: {proposal.date}</p>}<p>Review before recording. No actual sending or payment processing.</p><button className="primary-button" disabled={busy||!activityAvailable} onClick={saveAction}>Confirm and record</button> <button onClick={()=>setProposal(null)}>Dismiss</button></div>}</section>}
+  {mode==="agent"&&current&&<VoiceSession key={current.id} customer={current} onSave={saveAction} onClose={()=>setMode("")} canSave={activityAvailable} busy={busy}/>}
   <section className="panel" id="attention"><div className="panel-heading"><h2>Needs attention</h2><p>Exceptions requiring accounts team review.</p></div>{review.map(c=><div className="attention-item" key={c.id}><div><strong>{c.business_name}</strong><p>{c.last?.summary}</p></div><strong>{money(c.overdue)}</strong></div>)}{!review.length&&<p>No open exceptions.</p>}</section>
-  <section className="panel" id="activity"><div className="panel-heading"><h2>Activity history</h2><p>{activityAvailable?"Recorded agent actions and outcomes":"Activity storage is not configured yet."}</p></div>{actions.slice(0,30).map(a=><div key={a.id} className="attention-item"><div><strong>{customers.find(c=>c.id===a.customer_id)?.business_name} · {a.action_type.replaceAll("_"," ")}</strong><p>{a.summary}{a.due_date?" · "+a.due_date:""}</p>{a.action_type==="payment_link"&&<a href={"/pay/demo?ref="+a.id} target="_blank" rel="noreferrer">Open simulated payment link</a>}</div><small>{new Date(a.created_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})}</small></div>)}{activityAvailable&&!actions.length&&<p>No recorded actions yet.</p>}</section>
+  <section className="panel" id="activity"><div className="panel-heading"><h2>Activity history</h2><p>{activityAvailable?"Recorded agent actions and outcomes":"Activity storage is not configured yet."}</p></div>{actions.slice(0,30).map(a=><div key={a.id} className="attention-item"><div><strong>{customers.find(c=>c.id===a.customer_id)?.business_name} · {a.action_type.replaceAll("_"," ")}</strong><p>{a.summary}{a.due_date?" · "+a.due_date:""}</p>{Array.isArray(a.transcript)&&a.transcript.length>0&&<details style={{margin:"8px 0",fontSize:13}}><summary>View conversation transcript</summary>{a.transcript.map((m,i)=><p key={i}><strong>{m.role==="assistant"?"Vasool AI":"Customer"}: </strong>{m.content}</p>)}</details>}{a.action_type==="payment_link"&&<a href={"/pay/demo?ref="+a.id} target="_blank" rel="noreferrer">Open simulated payment link</a>}</div><small>{new Date(a.created_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})}</small></div>)}{activityAvailable&&!actions.length&&<p>No recorded actions yet.</p>}</section>
   </div></main></div>
 }
 export default function DashboardPage(){return <AuthGate><Dashboard/></AuthGate>}

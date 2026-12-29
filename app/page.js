@@ -41,6 +41,26 @@ const voiceLanguages={en:"English",ta:"Tamil",hi:"Hindi",hinglish:"Hinglish (Hin
 const greeting = {en:"Hello, I am Vasool AI, a virtual collection assistant. Am I speaking with the authorized accounts contact?",ta:"வணக்கம்! நான் வசூல் AI, உங்கள் மெய்நிகர் வசூல் உதவியாளர். கணக்குகளைக் கவனிக்கும் அங்கீகரிக்கப்பட்ட நபரிடம் பேசுகிறேனா?",hi:"नमस्ते! मैं वसूल एआई, आपका वर्चुअल भुगतान सहायक हूँ। क्या मैं अधिकृत लेखा संपर्क से बात कर रहा हूँ?",hinglish:"नमस्ते! मैं Vasool AI हूँ, आपका virtual collection assistant. क्या आप accounts handle करने वाले authorized contact हैं?",tanglish:"வணக்கம்! நான் Vasool AI, உங்கள் virtual collection assistant. Accounts handle பண்ணும் authorized contact நீங்கதானா?"};
 const actionNames={commitment:"Payment commitment",reminder:"Callback reminder",escalation:"Human review",payment_link:"Demo payment link",opt_out:"Do not contact",no_answer:"No answer"};
 const futureDate = (days) => new Date(Date.parse(today())+days*86400000).toISOString().slice(0,10);
+// Normalize browser recordings to mono PCM WAV at 16 kHz for speech recognition.
+async function speechWav(blob){
+  const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+  if(!Offline)throw Error("Audio conversion is unavailable in this browser. Try Chrome or use the typed response.");
+  const decoder=new Offline(1,1,16000);
+  const decoded=await decoder.decodeAudioData(await blob.arrayBuffer());
+  if(decoded.duration<0.25)throw Error("Recording is too short. Speak for at least one second and try again.");
+  const channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i));
+  const count=decoded.length,rate=decoded.sampleRate;
+  const bytes=new ArrayBuffer(44+count*2),view=new DataView(bytes);
+  const tag=(offset,value)=>{for(let i=0;i<value.length;i++)view.setUint8(offset+i,value.charCodeAt(i))};
+  tag(0,"RIFF");view.setUint32(4,36+count*2,true);tag(8,"WAVE");tag(12,"fmt ");
+  view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);
+  view.setUint32(24,rate,true);view.setUint32(28,rate*2,true);view.setUint16(32,2,true);view.setUint16(34,16,true);
+  tag(36,"data");view.setUint32(40,count*2,true);
+  let peak=0;
+  for(let i=0;i<count;i++){let sample=0;for(const channel of channels)sample+=channel[i]/channels.length;sample=Math.max(-1,Math.min(1,sample));peak=Math.max(peak,Math.abs(sample));view.setInt16(44+i*2,sample<0?sample*32768:sample*32767,true)}
+  if(peak<0.001)throw Error("No audible voice was detected. Check your microphone input and try again.");
+  return new Blob([bytes],{type:"audio/wav"});
+}
 function VoiceSession({customer,onSave,onClose,canSave,busy}){
   const [phase,setPhase]=useState("idle"),[mode,setVoiceMode]=useState("live"),[auto,setAuto]=useState(false),[language,setLanguage]=useState(["en","ta","hi"].includes(customer.preferred_language)?customer.preferred_language:"en");
   const [messages,setMessages]=useState([]),[draft,setDraft]=useState(""),[proposal,setProposal]=useState(null),[error,setError]=useState(""),[audio,setAudio]=useState(""),[localUrl,setLocalUrl]=useState(""),[clock,setClock]=useState(0),[level,setLevel]=useState(0),[recorded,setRecorded]=useState(false);
@@ -88,7 +108,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     try{
       const {data}=await getSupabase().auth.getSession();
       const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-8)));fd.set("language",langRef.current);
-      if(blob){const ext=blob.type.includes("mp4")?"mp4":blob.type.includes("ogg")?"ogg":"webm";fd.set("audio",blob,"speech."+ext)}
+      if(blob){let wav;try{wav=await speechWav(blob)}catch(e){throw Error(e.message||"Audio conversion failed. Try recording again or use the typed reply.")}if(!active.current||session!==sessionRef.current)return;fd.set("audio",wav,"speech.wav")}
       const controller=new AbortController();abortRef.current=controller;
       const res=await fetch("/api/agent",{method:"POST",headers:{Authorization:"Bearer "+(data.session?.access_token||"")},body:fd,signal:controller.signal});
       const body=await res.json();if(!res.ok)throw Error(body.error||"Agent unavailable");

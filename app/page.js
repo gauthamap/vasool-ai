@@ -37,7 +37,8 @@ function validate(r){
   if(r.preferred_language&&!["en","ta","hi","unknown"].includes(r.preferred_language))throw Error("Language must be en, ta, hi or unknown.");
 }
 
-const greeting = {en:"Hello, I am Vasool AI, a virtual collection assistant. Am I speaking with the authorized accounts contact?",ta:"வணக்கம்! நான் வசூல் AI, உங்கள் மெய்நிகர் வசூல் உதவியாளர். கணக்குகளைக் கவனிக்கும் அங்கீகரிக்கப்பட்ட நபரிடம் பேசுகிறேனா?",hi:"नमस्ते! मैं वसूल एआई, आपका वर्चुअल भुगतान सहायक हूँ। क्या मैं अधिकृत लेखा संपर्क से बात कर रहा हूँ?"};
+const voiceLanguages={en:"English",ta:"Tamil",hi:"Hindi",hinglish:"Hinglish (Hindi + English)",tanglish:"Tanglish (Tamil + English)"};
+const greeting = {en:"Hello, I am Vasool AI, a virtual collection assistant. Am I speaking with the authorized accounts contact?",ta:"வணக்கம்! நான் வசூல் AI, உங்கள் மெய்நிகர் வசூல் உதவியாளர். கணக்குகளைக் கவனிக்கும் அங்கீகரிக்கப்பட்ட நபரிடம் பேசுகிறேனா?",hi:"नमस्ते! मैं वसूल एआई, आपका वर्चुअल भुगतान सहायक हूँ। क्या मैं अधिकृत लेखा संपर्क से बात कर रहा हूँ?",hinglish:"नमस्ते! मैं Vasool AI हूँ, आपका virtual collection assistant. क्या आप accounts handle करने वाले authorized contact हैं?",tanglish:"வணக்கம்! நான் Vasool AI, உங்கள் virtual collection assistant. Accounts handle பண்ணும் authorized contact நீங்கதானா?"};
 const actionNames={commitment:"Payment commitment",reminder:"Callback reminder",escalation:"Human review",payment_link:"Demo payment link",opt_out:"Do not contact",no_answer:"No answer"};
 const futureDate = (days) => new Date(Date.parse(today())+days*86400000).toISOString().slice(0,10);
 function VoiceSession({customer,onSave,onClose,canSave,busy}){
@@ -68,7 +69,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){phaseTo("ready");return}
     const serial=++audioSerial.current;
     phaseTo("speaking");const utterance=new SpeechSynthesisUtterance(text);
-    utterance.lang=lang+"-IN";utterance.rate=0.94;
+    utterance.lang=(lang==="hinglish"?"hi":lang==="tanglish"?"ta":lang)+"-IN";utterance.rate=0.94;
     utterance.onend=()=>afterSpeech(serial);
     utterance.onerror=()=>{if(active.current&&phaseRef.current==="speaking"&&serial===audioSerial.current){phaseTo("ready");setError("Opening greeting audio unavailable. You can read the greeting and continue.")}};
     window.speechSynthesis.cancel();window.speechSynthesis.speak(utterance);
@@ -148,10 +149,10 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
       <div style={{display:"flex",flexDirection:"column",gap:12,minWidth:0}}>
         <h3 style={{fontSize:15,margin:0}}>Conversation setup</h3>
         <label>Mode<select style={inputStyle} value={mode} disabled={locked} onChange={e=>{setVoiceMode(e.target.value);setAuto(false)}}><option value="live">Live Sarvam AI</option><option value="rehearsal">Scripted rehearsal — no API</option></select></label>
-        <label>Opening language<select style={inputStyle} value={language} disabled={locked} onChange={e=>setLanguage(e.target.value)}><option value="en">English</option><option value="ta">Tamil</option><option value="hi">Hindi</option></select></label>
+        <label>Opening language<select style={inputStyle} value={language} disabled={locked} onChange={e=>setLanguage(e.target.value)}>{Object.entries(voiceLanguages).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
         <label style={{display:"flex",gap:8,alignItems:"start",fontSize:13}}><input type="checkbox" checked={auto} disabled={locked||mode==="rehearsal"} onChange={e=>setAuto(e.target.checked)}/>Hands-free turns: listen after playback and submit after a pause.</label>
         <div style={{padding:16,borderRadius:12,background:"#f1f6f3",display:"flex",flexDirection:"column",gap:10}}>
-          <div style={{fontSize:13,color:"#547269"}}>{mode==="live"?"Laptop microphone + speaker. Opening greeting uses the browser voice; subsequent agent replies use Sarvam.":"Scripted sample outcomes and a local microphone sound check. Not a Sarvam response."}</div>
+          <div style={{fontSize:13,color:"#547269"}}>{mode==="live"?"Laptop microphone + speaker. Opening greeting uses the browser voice; subsequent replies use Sarvam. You can switch between English, Tamil and Hindi, including mixed speech.":"English scripted sample outcomes and a local microphone sound check. Not a Sarvam response."}</div>
           {(phase==="idle"||phase==="ended")&&<button className="primary-button" onClick={begin}>{phase==="ended"?"Start new conversation":"Start conversation"}</button>}
           {phase==="ready"&&<button className="primary-button" onClick={startRecording}>{mode==="rehearsal"?"Test microphone":"Speak now"}</button>}
           {phase==="recording"&&<><div role="meter" aria-label="Microphone sound level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level} style={{height:8,background:"#dce7e1",borderRadius:9}}><div style={{height:8,width:level+"%",borderRadius:9,background:"#369b7d",transition:"width .1s"}}/></div><button className="primary-button" onClick={stopMic} style={{background:"#b42318"}}>{mode==="rehearsal"?"Stop recording":auto?"Stop & send now":"Stop recording & send"}</button><small>Maximum 20 seconds per reply.</small></>}

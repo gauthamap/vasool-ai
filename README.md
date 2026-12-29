@@ -168,7 +168,7 @@ Use the in-app template or these column names:
 customer_code,business_name,contact_name,email,phone,preferred_language,invoice_number,due_date,invoice_amount,outstanding_amount
 ```
 
-Use ISO dates (`YYYY-MM-DD`), numeric amounts in INR, unique invoice numbers and supported language values (`en`, `ta`, `hi`, `hinglish`, `tanglish`). Review consent before enabling AI follow-ups.
+Use ISO dates (`YYYY-MM-DD`), numeric amounts in INR, unique invoice numbers and customer preferred-language values (`en`, `ta`, `hi`, `unknown`). Hinglish and Tanglish are selectable at conversation time. Review consent before enabling AI follow-ups.
 
 ## Current scope and limitations
 

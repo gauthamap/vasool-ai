@@ -5,6 +5,22 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { getSupabase } from "../../lib/supabase";
 
+const fieldStyle = {
+  width: "100%",
+  padding: "13px 14px",
+  border: "1px solid #dce4e0",
+  borderRadius: "8px",
+  background: "#ffffff",
+  color: "#162522",
+  marginBottom: "22px",
+};
+
+const labelStyle = {
+  fontSize: "13px",
+  fontWeight: 600,
+  marginBottom: "8px",
+};
+
 export default function LoginPage() {
   const router = useRouter();
 
@@ -45,34 +61,102 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="login-shell">
-      <section className="login-brand-panel">
-        <div className="login-brand">
+    <main
+      style={{
+        minHeight: "100vh",
+        display: "flex",
+        flexWrap: "wrap",
+        background: "#ffffff",
+      }}
+    >
+      <section
+        style={{
+          flex: "1 1 340px",
+          background: "#182b29",
+          color: "#ffffff",
+          padding: "40px",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "space-between",
+          gap: "50px",
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "12px",
+            fontSize: "24px",
+          }}
+        >
           <span className="brand-mark">V</span>
           <strong>vasool AI</strong>
         </div>
 
-        <div className="login-message">
-          <h1>
+        <div>
+          <h1
+            style={{
+              fontSize: "clamp(30px, 3.5vw, 48px)",
+              lineHeight: 1.2,
+              color: "#ffffff",
+              maxWidth: "470px",
+            }}
+          >
             Collect payments.
             <br />
             Build stronger businesses.
           </h1>
-          <p>
+
+          <p
+            style={{
+              color: "#bdcdca",
+              fontSize: "15px",
+              lineHeight: 1.8,
+              marginTop: "20px",
+              maxWidth: "360px",
+            }}
+          >
             Manage outstanding invoices and automate
             customer follow-ups in one workspace.
           </p>
         </div>
 
-        <small>AI-powered collections</small>
+        <small style={{ color: "#a7bab5" }}>
+          AI-powered collections
+        </small>
       </section>
 
-      <section className="login-form-panel">
-        <form className="login-form" onSubmit={handleLogin}>
-          <h1>Welcome back</h1>
-          <p>Sign in to your collection workspace.</p>
+      <section
+        style={{
+          flex: "1.4 1 340px",
+          minHeight: "540px",
+          display: "flex",
+          justifyContent: "center",
+          alignItems: "center",
+          padding: "32px",
+        }}
+      >
+        <form
+          onSubmit={handleLogin}
+          style={{
+            width: "100%",
+            maxWidth: "380px",
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          <h1 style={{ fontSize: "32px" }}>
+            Welcome back
+          </h1>
 
-          <label htmlFor="email">Email address</label>
+          <p style={{ marginBottom: "32px" }}>
+            Sign in to your collection workspace.
+          </p>
+
+          <label htmlFor="email" style={labelStyle}>
+            Email address
+          </label>
+
           <input
             id="email"
             type="email"
@@ -80,10 +164,14 @@ export default function LoginPage() {
             placeholder="you@example.com"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
+            style={fieldStyle}
             required
           />
 
-          <label htmlFor="password">Password</label>
+          <label htmlFor="password" style={labelStyle}>
+            Password
+          </label>
+
           <input
             id="password"
             type="password"
@@ -91,160 +179,44 @@ export default function LoginPage() {
             placeholder="Enter your password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
+            style={fieldStyle}
             required
           />
 
           {error && (
-            <div className="login-error" role="alert">
+            <div
+              role="alert"
+              style={{
+                background: "#fef3f2",
+                border: "1px solid #fecdca",
+                color: "#b42318",
+                padding: "12px",
+                borderRadius: "8px",
+                marginBottom: "12px",
+              }}
+            >
               {error}
             </div>
           )}
 
           <button
-            className="login-button"
             type="submit"
             disabled={loading}
+            style={{
+              border: 0,
+              borderRadius: "8px",
+              background: "#14594c",
+              color: "#ffffff",
+              fontWeight: 600,
+              padding: "14px 20px",
+              cursor: loading ? "wait" : "pointer",
+              opacity: loading ? 0.6 : 1,
+            }}
           >
             {loading ? "Signing in..." : "Sign in"}
           </button>
         </form>
       </section>
-
-      <style jsx>{\`
-        .login-shell {
-          min-height: 100vh;
-          display: grid;
-          grid-template-columns: 42% 58%;
-          background: #ffffff;
-        }
-
-        .login-brand-panel {
-          background: #182b29;
-          color: white;
-          padding: 48px;
-          display: flex;
-          flex-direction: column;
-          justify-content: space-between;
-          gap: 40px;
-        }
-
-        .login-brand {
-          display: flex;
-          align-items: center;
-          gap: 12px;
-          font-size: 24px;
-          letter-spacing: -1px;
-        }
-
-        .login-message h1 {
-          font-size: clamp(30px, 3.5vw, 48px);
-          line-height: 1.2;
-          letter-spacing: -1.5px;
-          font-weight: 600;
-        }
-
-        .login-message p {
-          font-size: 15px;
-          line-height: 1.8;
-          color: #bdcdca;
-          margin-top: 20px;
-          max-width: 360px;
-        }
-
-        .login-brand-panel small {
-          color: #a7bab5;
-          font-size: 12px;
-        }
-
-        .login-form-panel {
-          display: flex;
-          justify-content: center;
-          align-items: center;
-          padding: 40px;
-        }
-
-        .login-form {
-          width: 100%;
-          max-width: 380px;
-          display: flex;
-          flex-direction: column;
-        }
-
-        .login-form h1 {
-          font-size: 32px;
-          margin-bottom: 8px;
-        }
-
-        .login-form p {
-          margin-bottom: 32px;
-          font-size: 14px;
-        }
-
-        .login-form label {
-          font-size: 13px;
-          font-weight: 600;
-          margin-bottom: 8px;
-        }
-
-        .login-form input {
-          border: 1px solid #dce4e0;
-          border-radius: 8px;
-          padding: 13px 14px;
-          margin-bottom: 22px;
-          background: white;
-          color: #162522;
-          width: 100%;
-        }
-
-        .login-button {
-          border: 0;
-          margin-top: 6px;
-          border-radius: 8px;
-          background: #14594c;
-          color: white;
-          font-weight: 600;
-          padding: 14px 20px;
-          cursor: pointer;
-        }
-
-        .login-button:hover {
-          background: #0d493e;
-        }
-
-        .login-button:disabled {
-          opacity: 0.6;
-          cursor: wait;
-        }
-
-        .login-error {
-          background: #fef3f2;
-          border: 1px solid #fecdca;
-          color: #b42318;
-          padding: 12px;
-          border-radius: 8px;
-          margin-bottom: 12px;
-          font-size: 13px;
-        }
-
-        @media (max-width: 768px) {
-          .login-shell {
-            grid-template-columns: 1fr;
-          }
-
-          .login-brand-panel {
-            padding: 28px;
-            gap: 28px;
-          }
-
-          .login-message h1 {
-            font-size: 28px;
-          }
-
-          .login-form-panel {
-            padding: 40px 24px;
-          }
-        }
-      \`}</style>
     </main>
   );
 }

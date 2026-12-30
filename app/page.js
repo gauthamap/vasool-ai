@@ -65,7 +65,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
   const [phase,setPhase]=useState("idle"),[mode,setVoiceMode]=useState("live"),[auto,setAuto]=useState(true),[language,setLanguage]=useState(["en","ta","hi"].includes(customer.preferred_language)?customer.preferred_language:"en");
   const [messages,setMessages]=useState([]),[draft,setDraft]=useState(""),[proposal,setProposal]=useState(null),[error,setError]=useState(""),[audio,setAudio]=useState(""),[localUrl,setLocalUrl]=useState(""),[clock,setClock]=useState(0),[level,setLevel]=useState(0),[recorded,setRecorded]=useState(false);
   const active=useRef(true),phaseRef=useRef("idle"),streamRef=useRef(null),recRef=useRef(null),timerRef=useRef(null),meterRef=useRef(null),ctxRef=useRef(null),abortRef=useRef(null),audioRef=useRef(null),urlRef=useRef(""),autoRef=useRef(false),modeRef=useRef("live"),historyRef=useRef([]),proposalRef=useRef(null),sessionRef=useRef(0),startRef=useRef(null),audioSerial=useRef(0),saving=useRef(false),endRef=useRef(null),langRef=useRef(language);
-  const [realtime,setRealtime]=useState(false),[partial,setPartial]=useState("");
+  const [realtime,setRealtime]=useState(true),[partial,setPartial]=useState("");
   const rtRef=useRef(false),socketRef=useRef(null),speakerCtx=useRef(null),playbackRef=useRef(null);
   function phaseTo(p){phaseRef.current=p;setPhase(p)}
   function updateHistory(v){historyRef.current=v;setMessages(v)}
@@ -131,7 +131,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     const fallback=()=>{
       if(!valid())return;
       closeRealtime();rtRef.current=false;setRealtime(false);phaseTo("ready");
-      setError("Realtime microphone unavailable. Select Speak now to retry with standard hands-free mode.");
+      setError("Realtime recognition unavailable. Switching to standard hands-free; please repeat your last sentence.");if(autoRef.current)startRecording();
     };
     try{
       const {data}=await getSupabase().auth.getSession();
@@ -198,7 +198,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
         for(const line of lines){
           if(!valid()||!line.trim())continue;
           const body=JSON.parse(line);
-          if(body.event==="reply"){
+          if(body.event==="delta"){setPartial(body.text||"");continue} if(body.event==="error")throw Error(body.message||"Response interrupted"); if(body.event==="reply"){setPartial("");
             received=true;
             if(Object.hasOwn(voiceLanguages,body.language))langRef.current=body.language;
             updateHistory([...historyRef.current,{role:"user",content:body.transcript||text},{role:"assistant",content:body.reply}]);setDraft("");updateProposal(body.action||null);
@@ -237,7 +237,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     try{
       const {data}=await getSupabase().auth.getSession();
       if(!active.current||session!==sessionRef.current)return;
-      const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-8)));fd.set("language",langRef.current);if(speakerCtx.current?.state==="running")fd.set("stream","1");
+      const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-24)));fd.set("language",langRef.current);if(speakerCtx.current?.state==="running")fd.set("stream","1");
       if(blob){let wav;try{wav=await speechWav(blob)}catch(e){throw Error(e.message||"Audio conversion failed. Try recording again or use the typed reply.")}if(!active.current||session!==sessionRef.current)return;fd.set("audio",wav,"speech.wav")}
       const controller=new AbortController();abortRef.current=controller;
       const res=await fetch("/api/agent",{method:"POST",headers:{Authorization:"Bearer "+(data.session?.access_token||"")},body:fd,signal:controller.signal});
@@ -304,7 +304,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
         <label>Mode<select style={inputStyle} value={mode} disabled={locked} onChange={e=>{setVoiceMode(e.target.value);setAuto(e.target.value==="live")}}><option value="live">Live Sarvam AI</option><option value="rehearsal">Scripted rehearsal — no API</option></select></label>
         <label>Opening language<select style={inputStyle} value={language} disabled={locked} onChange={e=>setLanguage(e.target.value)}>{Object.entries(voiceLanguages).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
         <label style={{display:"flex",gap:8,alignItems:"start",fontSize:13}}><input type="checkbox" checked={auto} disabled={locked||mode==="rehearsal"} onChange={e=>setAuto(e.target.checked)}/>Hands-free conversation (automatically listen and respond)</label>
-        <label style={{display:"flex",gap:8,alignItems:"start",fontSize:13}}><input type="checkbox" checked={realtime} disabled={locked||mode==="rehearsal"||!auto} onChange={e=>setRealtime(e.target.checked)}/>Realtime streaming (experimental)</label>
+        <label style={{display:"flex",gap:8,alignItems:"start",fontSize:13}}><input type="checkbox" checked={realtime} disabled={locked||mode==="rehearsal"||!auto} onChange={e=>setRealtime(e.target.checked)}/>Realtime microphone streaming (automatic fallback)</label>
         <div style={{padding:16,borderRadius:12,background:"#f1f6f3",display:"flex",flexDirection:"column",gap:10}}>
           <div style={{fontSize:13,color:"#547269"}}>{mode==="live"?"Live Sarvam voice throughout. Hands-free mode listens automatically after playback and submits when you pause. English, Tamil, Hindi, Hinglish and Tanglish.":"English scripted sample outcomes and a local microphone sound check. Not a Sarvam response."}</div>
           {locked&&<div style={{textAlign:"center",padding:"14px 4px 7px"}}>
@@ -327,7 +327,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
       <div style={{minWidth:0,display:"flex",flexDirection:"column",gap:12}}>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}><h3 style={{fontSize:15,margin:0}}>Conversation transcript</h3><span style={{fontSize:12,background:mode==="rehearsal"?"#fff1d9":"#e6f4ee",padding:"5px 8px",borderRadius:8,color:"#315d4b"}}>{mode==="rehearsal"?"Scripted rehearsal":"Sarvam mode"}</span></div>
         <div aria-live="polite" style={{minHeight:180,maxHeight:340,overflowY:"auto",background:"#f7f9f8",border:"1px solid #e4eae7",borderRadius:12,padding:12,display:"flex",flexDirection:"column",gap:10}}>
-          {partial&&<div style={{color:"#547269",fontSize:13,fontStyle:"italic"}}>Listening: {partial}</div>}
+          {partial&&<div style={{color:"#547269",fontSize:13,fontStyle:"italic"}}>{phase==="recording"?"Listening: ":"Agent: "}{partial}</div>}
           {!messages.length&&<p style={{color:"#71837b",margin:8}}>Start a conversation to hear the opening greeting.</p>}
           {messages.map((m,i)=><div key={i} style={{alignSelf:m.role==="user"?"flex-end":"flex-start",background:m.role==="user"?"#14594c":"#fff",color:m.role==="user"?"white":"#203d34",padding:"10px 13px",borderRadius:12,maxWidth:"95%",border:m.role==="assistant"?"1px solid #dfebe4":"none"}}><strong style={{fontSize:11,opacity:.8}}>{m.role==="assistant"?"Vasool AI":"Customer"}</strong><p style={{margin:"4px 0 0",lineHeight:1.55,whiteSpace:"pre-wrap"}}>{m.content}</p></div>)}
         </div>

@@ -98,7 +98,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
   }
   async function begin(){
     halt();autoRef.current=auto&&mode==="live";modeRef.current=mode;langRef.current=language;rtRef.current=realtime&&autoRef.current;
-    if(rtRef.current){try{const AC=window.AudioContext||window.webkitAudioContext;speakerCtx.current=new AC();await speakerCtx.current.resume()}catch{rtRef.current=false;setRealtime(false)}}
+    if(mode==="live"){try{const AC=window.AudioContext||window.webkitAudioContext;if(AC){speakerCtx.current=new AC();await speakerCtx.current.resume()}}catch{speakerCtx.current?.close().catch(()=>{});speakerCtx.current=null;rtRef.current=false;setRealtime(false)}}
     setClock(0);setError("");setAudio("");setDraft("");updateProposal(null);setRecorded(false);
     if(urlRef.current){URL.revokeObjectURL(urlRef.current);urlRef.current="";setLocalUrl("")}
     if(mode==="rehearsal"){updateHistory([{role:"assistant",content:greeting[language]}]);localSpeak(greeting[language].replace(/!/g,"."),language);return}
@@ -237,7 +237,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
     try{
       const {data}=await getSupabase().auth.getSession();
       if(!active.current||session!==sessionRef.current)return;
-      const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-8)));fd.set("language",langRef.current);if(rtRef.current)fd.set("stream","1");
+      const fd=new FormData();fd.set("customerId",customer.id);fd.set("text",text);fd.set("history",JSON.stringify(historyRef.current.slice(-8)));fd.set("language",langRef.current);if(speakerCtx.current?.state==="running")fd.set("stream","1");
       if(blob){let wav;try{wav=await speechWav(blob)}catch(e){throw Error(e.message||"Audio conversion failed. Try recording again or use the typed reply.")}if(!active.current||session!==sessionRef.current)return;fd.set("audio",wav,"speech.wav")}
       const controller=new AbortController();abortRef.current=controller;
       const res=await fetch("/api/agent",{method:"POST",headers:{Authorization:"Bearer "+(data.session?.access_token||"")},body:fd,signal:controller.signal});
@@ -268,7 +268,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
       try{
         const AC=window.AudioContext||window.webkitAudioContext;
         if(AC){const ctx=new AC();ctxRef.current=ctx;await ctx.resume();if(!active.current||session!==sessionRef.current||rec.state!=="recording")return;const source=ctx.createMediaStreamSource(stream),analyser=ctx.createAnalyser();analyser.fftSize=1024;source.connect(analyser);const samples=new Uint8Array(analyser.fftSize);let lastVoice=Date.now(),started=Date.now(),voiceFrames=0;
-          meterRef.current=setInterval(()=>{if(rec.state!=="recording")return;analyser.getByteTimeDomainData(samples);let sum=0;for(const v of samples)sum+=((v-128)/128)**2;const rms=Math.sqrt(sum/samples.length);setLevel(Math.min(100,Math.round(rms*420)));if(rms>0.018){lastVoice=Date.now();voiceFrames++;if(voiceFrames>=2)voiceDetected=true}if(autoRef.current&&voiceDetected&&Date.now()-lastVoice>950&&Date.now()-started>650)rec.stop()},100)}
+          meterRef.current=setInterval(()=>{if(rec.state!=="recording")return;analyser.getByteTimeDomainData(samples);let sum=0;for(const v of samples)sum+=((v-128)/128)**2;const rms=Math.sqrt(sum/samples.length);setLevel(Math.min(100,Math.round(rms*420)));if(rms>0.018){lastVoice=Date.now();voiceFrames++;if(voiceFrames>=2)voiceDetected=true}if(autoRef.current&&voiceDetected&&Date.now()-lastVoice>750&&Date.now()-started>650)rec.stop()},100)}
       }catch{}
     }catch(e){cleanupMic();recRef.current=null;if(active.current&&session===sessionRef.current){phaseTo("ready");autoRef.current=false;setAuto(false);setError("Microphone unavailable or permission denied. Use the typed reply or grant mic access and try again.")}}
   }

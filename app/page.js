@@ -84,7 +84,7 @@ function VoiceSession({customer,onSave,onClose,canSave,busy}){
   useEffect(()=>{if(phase==="idle"||phase==="ended")return;const t=setInterval(()=>setClock(n=>n+1),1000);return()=>clearInterval(t)},[phase]);
   function afterSpeech(serial){
     if(!active.current||serial!==audioSerial.current||phaseRef.current!=="speaking")return;
-    if(proposalRef.current){phaseTo("review");return}
+    if(proposalRef.current&&["opt_out","escalation","no_answer"].includes(proposalRef.current.type)){phaseTo("review");return}
     phaseTo("ready");if(autoRef.current&&modeRef.current==="live")startRef.current?.();
   }
   function localSpeak(text,lang){
